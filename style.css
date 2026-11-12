@@ -108,7 +108,7 @@ body {
     font-family: "M PLUS 1 Code", monospace;
   }
 
-  /** たためる要素 **/
+  /* たためる要素 */
   details.answer,
   details.details,
   details.spoiler {
@@ -117,7 +117,7 @@ body {
     border-radius: calc(var(--border-radius) * 2);
 
     transition:
-      max-block-size 3000ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      max-block-size 6000ms cubic-bezier(0.2, 0.8, 0.2, 1),
       border-color 360ms ease;
     max-block-size: 3.35rem;
 
@@ -148,7 +148,7 @@ body {
     }
 
     &[open] {
-      max-block-size: 240rem;
+      max-block-size: 480rem;
       border-color: var(--base-color);
 
       &::details-content {
@@ -214,6 +214,59 @@ body {
       margin-left: 0.2rem;
       font-size: 0.75em;
       opacity: 0.8;
+    }
+  }
+
+  .code-block {
+  position: relative;
+  margin-bottom: 16px;
+
+    > pre {
+    margin-bottom: 0;
+    padding-right: 3rem;
+
+      > code {
+      display: block;
+      overflow-x: auto;
+      }
+    }
+
+    .code-copy {
+      all: unset;
+      box-sizing: border-box;
+      position: absolute;
+      top: 0.4rem;
+      right: 0.4rem;
+      width: 2rem;
+      height: 2rem;
+      display: grid;
+      place-items: center;
+      color: var(--base-color);
+      font-size: 1rem;
+      line-height: 1;
+      opacity: 0;
+      cursor: pointer;
+      user-select: none;
+      border-radius: var(--border-radius);
+      transition: opacity 120ms ease;
+
+      &:hover {
+        background: var(--base-muted-color);
+      }
+      &:focus-visible {
+        outline: 2px solid var(--base-color);
+      }
+    }
+
+    &:hover .code-copy,
+    &:focus-within .code-copy {
+      opacity: 1;
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .code-block .code-copy {
+      opacity: 1;
     }
   }
 

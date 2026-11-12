@@ -543,6 +543,46 @@ function makeSiteNavHtml(page) {
   </nav>`
 }
 
+// 生成したページ上でコードブロックにコピーボタンを追加する
+function installCodeCopyButtons() {
+  for (const code of document.querySelectorAll('.markdown-body pre > code')) {
+    const pre = code.parentElement
+    const wrapper = document.createElement('div')
+    wrapper.className = 'code-block'
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-copy'
+
+    function setState(icon, label) {
+      button.textContent = icon
+      button.title = label
+      button.setAttribute('aria-label', label)
+    }
+
+    function reset() {
+      setState('📋', 'コードをコピー')
+    }
+
+    reset()
+    let timer
+
+    button.addEventListener('click', async () => {
+      clearTimeout(timer)
+      try {
+        await navigator.clipboard.writeText(code.textContent)
+        setState('✓', 'コピーしました')
+      } catch {
+        setState('!', 'コピーできませんでした')
+      }
+      timer = setTimeout(reset, 1500)
+    })
+
+    pre.before(wrapper)
+    wrapper.append(pre, button)
+  }
+}
+
 const githubCss = fs.readFileSync(
   join(projectDir, 'node_modules/github-markdown-css/github-markdown-light.css'),
   'utf8'
@@ -579,6 +619,9 @@ ${modCss}
       ${bodyHtml}
     </article>
   </div>
+  <script>
+    (${installCodeCopyButtons.toString()})()
+  </script>
 </body>
 </html>
 `
