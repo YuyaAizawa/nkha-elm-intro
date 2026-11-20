@@ -1934,7 +1934,7 @@ divが異なったものになったと明示すればアニメーションは�
 `node : String -> List (Attribute msg) -> List ( String, Html msg ) -> Html msg`という型をもち，いつものHtmlと異なるのは`String`の2箇所です．
 1つ目は要素の種類(`div`など)を指定し，後者は子要素とそれを識別する文字列を入れます．
 
-例えば，カードを識別するなら，~~card-listを`node "div"`として，子要素を`[("♠1", <♠1のCardのHtml>), ...]`とします．~~それぞれのカードを`Keyed.node "div"`でラップします．（Keyed.nodeは子要素の変更を検知出来ますが，[変更が無くても変更されたと見做すことがある](https://github.com/elm/virtual-dom/blob/master/src/Elm/Kernel/VirtualDom.js#L1042)からです）
+例えば，カードを識別するなら， ~~card-listを`node "div"`として，子要素を`[("♠1", <♠1のCardのHtml>), ...]`とします．~~ それぞれのカードを`Keyed.node "div"`でラップします．（Keyed.nodeは子要素の変更を検知出来ますが，[変更が無くても変更されたと見做すことがある](https://github.com/elm/virtual-dom/blob/master/src/Elm/Kernel/VirtualDom.js#L1042)からです）
 
 ```elm
 import Html.Keyed as Keyed
@@ -3492,3 +3492,711 @@ zip3 listA listB listC =
     List.map3 (\a b c -> ( a, b, c )) listA listB listC
 ```
 :::
+
+
+
+## 画面遷移
+
+ランダムにカードを引けるようになったので，次は役の判定機能を追加したいですね．
+しかし，そろそろ画面ごとに必要なデータが多くなってきたので，画面遷移を利用した`Model`の整理を行いましょう．
+
+（実際はデータの複雑さはまだまだ許容範囲ですし，必ず画面遷移主導で分離しなくても良いのですが，
+見た目に分かりやすい大規模化対策のテクニックとして紹介します）
+
+以下のような画面遷移にするとして話を進めます．
+
+**画面遷移（予定）**
+```
+タイトル画面
+
+↓seed設定
+
+捨て札選択画面
+
+↓決定 ↑続行
+
+役判定画面
+```
+
+タイトル画面は現状seed設定になっている画面，
+捨て札選択画面は何回でも引き直しができるようになっている画面，
+役判定画面は追加予定の画面です．
+
+### 画面遷移主導のModel設計
+
+以下のように画面遷移の画面ごとに，保持する必要のあるデータをカスタム型で表します．
+
+**画面遷移（SceneとModelの対応）**
+```
+タイトル画面 TitleScene
+
+↓seed設定
+
+捨て札選択画面 CardSelectScene
+
+↓決定 ↑続行
+
+役判定 ResultScene
+```
+
+```elm
+type alias Model = Scene
+
+type Scene
+    = TitleScene TitleModel
+    | CardSelectScene CardSelectModel
+    | ResultScene ResultModel
+
+type alias TitleModel =
+    { seedString : String
+    }
+
+type alias CardSelectModel =
+    { deck : List Card
+    , hands : List Card
+    , selected : List Bool
+    , seed : Seed
+    }
+
+type alias ResultModel =
+    { deck : List Card
+    , hands : List Card
+    , seed : Seed
+    }
+
+...
+initialModel : Model
+initialModel = TitleScene (TitleModel "42")
+```
+
+`Model`はカスタム型`Scene`なので`TitleScene`,`CardSelectScene`,`ResultScene`のいずれかです．
+どの`Scene`もレコードを引数に持っています．
+今までのレコードの内容が画面ごとに分かれて，直和になっただけです．
+
+例えば，タイトル画面に対応する`TitleScene`は`TitleModel`を伴います．中身は入力中のseed欄の文字列だけです．
+描画に必要なデータはこれだけですし，`seed`を設定するのは画面が遷移するときなので`TitleModel`には必要ありません．
+
+使い方は基本的に`case`で分岐するだけなのですが，`view`を見てもらった方が理解が早いでしょう．
+
+### 画面毎のview
+
+`view`はトップレベルで画面ごとに分岐します．前回までの`if`を`case`にします．
+
+```elm
+view : Model -> Html Msg
+view model =
+    -- if model.seed == Seed 0 then
+    --     titleView model
+    -- else
+    --    cardSelectView model
+    case model of
+        TitleScene titleModel ->
+            titleView titleModel
+
+        CardSelectScene cardSelectModel ->
+            cardSelectView cardSelectModel
+
+        ResultScene resultModel ->
+            resultView resultModel
+```
+
+前回までと異なるのはそれぞれの画面の側のview関数で，対応するModelが引数になります．
+
+例えばタイトル画面は，以下のように`TitleModel`を引数に取ります．
+
+```elm
+titleView : TitleModel -> Html Msg
+titleView { seedString } =
+    div []
+        [ h1 [] [ text "ポーカー" ]
+        , div []
+            [ input [ Attr.type_ "number", Attr.value seedString, onInput UpdateSeed ] []
+            , button [ onClick SetSeed ] [ text "seed決定" ]
+            ]
+        ]
+```
+
+あまり変化がないので`cardSelectView`は飛ばして`resultView`に行きます．
+
+`resultView`は役を判定して表示する予定ですが，その部分は未実装のハリボテとして次のゲームに進むための`Continue`ボタンをつけます．
+
+```elm
+type Msg
+    = UpdateSeed String
+    | SetSeed
+    | Select Int Bool
+    | Discard
+    | Continue  -- 続行ボタン用
+
+...
+
+resultView : ResultModel -> Html Msg
+resultView { hands } =
+    let
+        cards =
+            hands
+                |> List.map (\card -> ( card, False ))
+                |> List.indexedMap cardView
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , div [] [ text "＜ここに役＞" ]
+            , button [ onClick Continue ] [ text "続行" ]
+            ]
+```
+
+続行ボタン用の`Continue`を`Msg`に追加するのを忘れないように．
+
+### 遷移のupdateを作る
+
+最後は`update`です．
+
+こちらもトップレベルは`Scene`で分岐し，各`*Update`はそれぞれの`*Model`を受け取ります．
+異なるのは，返すのが`Model`だということです．
+
+どこにも当てはまらないときに，`Scene`を続けるようにするのがポイントです．
+`Scene`に想定外の`Msg`や，逆に抜けがある場合は無反応になります．
+
+```elm
+update : Msg -> Model -> Model
+update msg model =
+    case model of
+        TitleScene titleModel -> titleUpdate msg titleModel
+        CardSelectScene cardSelectModel -> cardSelectUpdate msg cardSelectModel 
+        ResultScene resultModel -> resultUpdate msg resultModel
+
+titleUpdate : Msg -> TitleModel -> Model
+titleUpdate msg model =
+    case msg of
+        UpdateSeed str ->
+            TitleScene { model | seedString = str }
+
+        SetSeed ->
+            case model.seedString |> String.toInt of
+                Nothing ->
+                    TitleScene model
+                Just n ->
+                    let
+                        ( shuffled , nextSeed ) = shuffle freshDeck (Seed n)
+                    in
+                        CardSelectScene
+                            { deck = List.drop 5 shuffled
+                            , hands = List.take 5 shuffled
+                            , selected = List.repeat 5 False
+                            , seed = nextSeed
+                            }
+        _ ->
+            TitleScene model
+
+cardSelectUpdate : Msg -> CardSelectModel -> Model
+cardSelectUpdate msg model =
+    case msg of
+        Select n value ->
+            let
+                newSelected = 
+                    model.selected
+                        |> listUpdateAt n value
+            in
+                CardSelectScene { model | selected = newSelected }
+
+        Discard ->
+            let
+                ( deck, seed ) = refillDeckIfNeed model.deck model.seed
+                ( newHands, newDeck ) = draw (zip2 model.hands model.selected) deck
+            in
+                ResultScene { deck = newDeck, hands = newHands, seed = seed }
+
+        _ ->
+            CardSelectScene model
+
+resultUpdate : Msg -> ResultModel -> Model
+resultUpdate msg model =
+    case msg of
+        Continue ->
+            let
+                ( deck, seed ) = refillDeckIfNeed model.deck model.seed
+            in
+                CardSelectScene
+                    { deck = List.drop 5 deck
+                    , hands = List.take 5 deck
+                    , selected = List.repeat 5 False
+                    , seed = seed
+                    }
+        _ ->
+            ResultScene model
+
+refillDeckIfNeed : List Card -> Seed -> ( List Card, Seed )
+refillDeckIfNeed deck seed =
+    if List.length deck >= 5 then
+        ( deck, seed )
+    else
+        let
+            ( shuffled , nextSeed ) = shuffle freshDeck seed
+        in
+            ( deck ++ shuffled, nextSeed )
+```
+
+今回は`Scene`→`Msg`と2段階で分岐しましたが，このくらいの数なら`( Model, Msg )`の組で分岐しても良いでしょう．
+
+いずれにせよ，愚直でつまらないコードになりますが，読み易いコードとは驚きが少ないものなのです．
+
+:::details[画面遷移までの.elm]
+```elm
+module Main exposing (main)
+
+import Bitwise
+import Browser
+import Html exposing (..)
+import Html.Attributes as Attr
+import Html.Events exposing (onCheck, onClick, onInput)
+import Html.Keyed as Keyed
+
+
+main =
+    Browser.sandbox
+        { init = initialModel
+        , view = view
+        , update = update
+        }
+
+
+
+-----------
+-- MODEL --
+-----------
+
+type alias Model = Scene
+
+type Scene
+    = TitleScene TitleModel
+    | CardSelectScene CardSelectModel
+    | ResultScene ResultModel
+
+type alias TitleModel =
+    { seedString : String
+    }
+
+type alias CardSelectModel =
+    { deck : List Card
+    , hands : List Card
+    , selected : List Bool
+    , seed : Seed
+    }
+
+type alias ResultModel =
+    { deck : List Card
+    , hands : List Card
+    , seed : Seed
+    }
+
+type Card = Card Suit Rank
+
+type Suit
+    = Spade
+    | Heart
+    | Diamond
+    | Club
+
+suitToString suit =
+    case suit of
+        Spade -> "♠"
+        Heart -> "♥"
+        Diamond -> "♦"
+        Club -> "♣"
+
+type alias Rank = Int
+
+initialModel : Model
+initialModel = TitleScene (TitleModel "42")
+
+freshDeck : List Card
+freshDeck =
+    [ Spade, Heart, Diamond, Club ]
+        |> List.concatMap (\suit ->
+            List.range 1 13
+                |> List.map (\rank -> Card suit rank)
+        )
+
+
+
+------------
+-- UPDATE --
+------------
+
+type Msg
+    = UpdateSeed String
+    | SetSeed
+    | Select Int Bool
+    | Discard
+    | Continue
+
+update : Msg -> Model -> Model
+update msg model =
+    case model of
+        TitleScene titleModel -> titleUpdate msg titleModel
+        CardSelectScene cardSelectModel -> cardSelectUpdate msg cardSelectModel 
+        ResultScene resultModel -> resultUpdate msg resultModel
+
+titleUpdate : Msg -> TitleModel -> Model
+titleUpdate msg model =
+    case msg of
+        UpdateSeed str ->
+            TitleScene { model | seedString = str }
+
+        SetSeed ->
+            case model.seedString |> String.toInt of
+                Nothing ->
+                    TitleScene model
+                Just n ->
+                    let
+                        ( shuffled , nextSeed ) = shuffle freshDeck (Seed n)
+                    in
+                        CardSelectScene
+                            { deck = List.drop 5 shuffled
+                            , hands = List.take 5 shuffled
+                            , selected = List.repeat 5 False
+                            , seed = nextSeed
+                            }
+        _ ->
+            TitleScene model
+
+cardSelectUpdate : Msg -> CardSelectModel -> Model
+cardSelectUpdate msg model =
+    case msg of
+        Select n value ->
+            let
+                newSelected = 
+                    model.selected
+                        |> listUpdateAt n value
+            in
+                CardSelectScene { model | selected = newSelected }
+
+        Discard ->
+            let
+                ( deck, seed ) = refillDeckIfNeed model.deck model.seed
+                ( newHands, newDeck ) = draw (zip2 model.hands model.selected) deck
+            in
+                ResultScene { deck = newDeck, hands = newHands, seed = seed }
+
+        _ ->
+            CardSelectScene model
+
+resultUpdate : Msg -> ResultModel -> Model
+resultUpdate msg model =
+    case msg of
+        Continue ->
+            let
+                ( deck, seed ) = refillDeckIfNeed model.deck model.seed
+            in
+                CardSelectScene
+                    { deck = List.drop 5 deck
+                    , hands = List.take 5 deck
+                    , selected = List.repeat 5 False
+                    , seed = seed
+                    }
+        _ ->
+            ResultScene model
+
+refillDeckIfNeed : List Card -> Seed -> ( List Card, Seed )
+refillDeckIfNeed deck seed =
+    if List.length deck >= 5 then
+        ( deck, seed )
+    else
+        let
+            ( shuffled , nextSeed ) = shuffle freshDeck seed
+        in
+            ( deck ++ shuffled, nextSeed )
+
+draw : List ( Card, Bool ) -> List Card -> ( List Card, List Card )
+draw hands deck =
+    drawHelp hands deck []
+
+drawHelp : List ( Card, Bool ) -> List Card -> List Card -> ( List Card, List Card )
+drawHelp hands deck result =
+    case hands of
+        [] ->  -- 処理すべき残り手札無し
+            ( result |> List.reverse, deck )
+
+        ( card, False ) :: rest ->  -- この手札は選択されていない
+            drawHelp rest deck (card :: result)
+
+        ( _, True ) :: rest ->  -- この手札は選択されている
+            drawHelp rest (List.drop 1 deck) (List.take 1 deck ++ result)
+
+listUpdateAt : Int -> a -> List a -> List a
+listUpdateAt n value list =
+    list
+        |> List.indexedMap (\idx a -> if idx == n then value else a)
+
+
+
+----------
+-- VIEW --
+----------
+
+view : Model -> Html Msg
+view model =
+    case model of
+        TitleScene titleModel ->
+            titleView titleModel
+
+        CardSelectScene cardSelectModel ->
+            cardSelectView cardSelectModel
+
+        ResultScene resultModel ->
+            resultView resultModel
+
+titleView : TitleModel -> Html Msg
+titleView { seedString } =
+    div []
+        [ h1 [] [ text "ポーカー" ]
+        , div []
+            [ input [ Attr.type_ "number", Attr.value seedString, onInput UpdateSeed ] []
+            , button [ onClick SetSeed ] [ text "seed決定" ]
+            ]
+        ]
+
+cardSelectView : CardSelectModel -> Html Msg
+cardSelectView { hands, selected } =
+    let
+        cards =
+            zip2 hands selected
+                |> List.indexedMap cardView
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , button [ onClick Discard ] [ text "すてる" ]
+            ]
+
+cardView : Int -> ( Card, Bool ) -> Html Msg
+cardView n ( (Card suit rank), selected ) =
+    let
+        id = suitToClass suit ++ String.fromInt rank
+
+        center =
+            [ span [ Attr.class "suit" ]
+                [ span [ Attr.class <| suitToClass suit ] [ text <| suitToString suit ]
+                ]
+            , span [ Attr.class "rank" ] [ text <| String.fromInt rank ]
+            ]
+
+        card = 
+            ( id
+            , label [ Attr.class "card" ]
+                [ input
+                    [ Attr.type_ "checkbox"
+                    , Attr.checked selected
+                    , onCheck <| Select n
+                    ] []
+                , div [ Attr.class "card-center" ] center
+                ]
+            )
+    in
+        Keyed.node "div" [ Attr.class "card-slot" ] [ card ]
+
+suitToClass suit =
+    case suit of
+        Spade -> "spade"
+        Heart -> "heart"
+        Diamond -> "diamond"
+        Club -> "club"
+
+resultView : ResultModel -> Html Msg
+resultView { hands } =
+    let
+        cards =
+            hands
+                |> List.map (\card -> ( card, False ))
+                |> List.indexedMap cardView
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , div [] [ text "＜ここに役＞" ]
+            , button [ onClick Continue ] [ text "続行" ]
+            ]
+
+
+
+------------
+-- RANDOM --
+------------
+
+type alias Rand a = Seed -> ( a, Seed )
+type Seed = Seed Int
+
+next : Int -> Int
+next x =
+    let
+      y = x |> Bitwise.shiftLeftBy 13 |> Bitwise.xor x
+      z = y |> Bitwise.shiftRightBy 17 |> Bitwise.xor y
+    in
+      z |> Bitwise.shiftLeftBy 5 |> Bitwise.xor z
+
+constant : a -> Rand a
+constant value =
+    \seed -> ( value, seed )
+
+andThen : (a -> Rand b) -> Rand a -> Rand b
+andThen f rand =
+    \seed ->
+        let
+            ( a, nextSeed ) =
+                rand seed
+        in
+        f a nextSeed
+ 
+nextInt : Rand Int
+nextInt (Seed seed) =
+    let
+        seed_ = next seed
+    in
+        ( seed_, Seed seed_ )
+
+nextIntWithLimit : Int -> Rand Int
+nextIntWithLimit excl =
+    nextInt
+        |> andThen (\n ->  modBy excl n |> constant)
+
+shuffle : List a -> Rand (List a)
+shuffle list =
+    shuffleHelp list []
+
+shuffleHelp : List a -> List a -> Rand (List a)
+shuffleHelp rest result =
+    case rest of
+        [] ->
+            constant result
+        _ ->
+            nextIntWithLimit (List.length rest)
+                |> andThen (\idx ->
+                    case pick idx rest of
+                        Nothing ->  -- never happen
+                            \_ -> ( [], Seed 0 )
+                        Just ( x, xs ) ->
+                            shuffleHelp xs (x :: result)
+                )
+
+
+
+-------------
+-- UTILITY --
+-------------
+
+pick : Int -> List a -> Maybe ( a, List a )
+pick idx xs =
+    case ( idx, xs ) of
+        ( 0, x :: rest ) ->
+            Just ( x, rest )
+
+        ( _, x :: rest ) ->
+            pick (idx - 1) rest
+                |> Maybe.map (\( y, ys ) -> ( y, x :: ys ))
+
+        _ ->
+            Nothing
+
+zip2 : List a -> List b -> List ( a, b )
+zip2 =
+  List.map2 Tuple.pair
+
+zip3 : List a -> List b -> List c -> List ( a, b, c )
+zip3 listA listB listC =
+    List.map3 (\a b c -> ( a, b, c )) listA listB listC
+```
+:::
+
+
+## 役の判定
+
+`resultView`に表示する役を判定します．
+独立性の高い箇所なので，みんなで手分けしてやりましょう．
+
+役は以下のものを想定します．
+
+**役の一覧**
+```elm
+type PorkerHand
+    = RoyalFlush  -- A,K,Q,J,10でかつ全てのスートが一致
+    | StraightFlush  -- 全てのカードのランクが連続かつスートが一致
+    | FourOfAKind  -- 同じランクのカードが4枚
+    | FullHouse  -- 同じランクがカードが3枚かつ残り2枚のランクが一致
+    | Flush  -- 全てのカードのスートが一致
+    | Straight  -- 全てのカードのランクが連続
+    | ThreeOfAKind  -- 同じランクのカードが3枚
+    | TwoPair  -- 同じランクのカードが2枚ずつ2組
+    | JacksOrBetter  -- 同じランクのカードが2枚 ただしJ,Q,K,A
+```
+
+役の判定関数は`checkPorkerHand : List Card -> Maybe PorkerHand`とし，
+内部で複数の補助関数，`check＜役の名前＞ : List Card -> Maybe PorkerHand`を利用して役を上から判定します．
+
+```elm
+checkPorkerHand : List Card -> Maybe PorkerHand
+checkPorkerHand hands =
+    checkRoyalFlush hands
+        |> orElse (checkStraightFlush hands)
+        |> orElse (checkFourOfAKind hands)
+        ...
+        |> orElse (checkJacksOrBetter hands)
+
+orElse : Maybe a -> Maybe a -> Maybe a
+orElse maybe1 maybe2 =
+    case maybe of
+        Nothing -> maybe2
+        Just _ -> maybe1
+```
+
+役の判定ができたら，`resultView`の`＜ここに役＞`の部分に文字列を入れます．
+
+```elm
+resultView : ResultModel -> Html Msg
+resultView { hands } =
+    let
+        cards =
+            hands
+                |> List.map (\card -> ( card, False ))
+                |> List.indexedMap cardView
+
+        handName =
+            hands
+                |> checkPorkerHand
+                |> Maybe.map porkerHandToString
+                |> Maybe.withDefault "役なし"
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , div [] [ text handName ]
+            , button [ onClick Continue ] [ text "続行" ]
+            ]
+
+porkerHandToString : PorkerHand -> String
+porkerHandToString porkerHand =
+    case porkerHand of
+        RoyalFlush -> "👑🌈🎆ロイヤルフラッシュ🎆🌈👑"
+        StraightFlush -> "🌟⚡ストレートフラッシュ⚡🌟"
+        FourOfAKind -> "💥💥フォーカード💥💥"
+        FullHouse -> "🏠🎊フルハウス🎊🏠"
+        Flush -> "✨🌊フラッシュ🌊✨"
+        Straight -> "🎢🔥ストレート🔥🎢"
+        ThreeOfAKind -> "🎯🎯スリーカード🎯🎯"
+        TwoPair -> "✌️ツーペア✌️"
+        JacksOrBetter -> "🅹ワンペア🅹"
+```
+
+これで役が表示されるはずです．あとはみなさんで手分けして役を実装しましょう．
+
+動作確認は`titleUpdate`の`SetSeed`（捨て札選択画面への遷移）のときに手札を仕込むと良いでしょう．
+
+:::spoiler[全てが一致系の役]
+手札は必ず5枚あるので，一枚目が何か確認して残りが一致することを確認します．
+:::
+
+:::spoiler[ペアの判定]
+rankで[ソート](https://package.elm-lang.org/packages/elm/core/latest/List#sortBy)するとペアは隣り合います．
+:::
+
+## フレームワークで乱数を扱う
+
+to be written
+
+他やり残したことはあるだろうか

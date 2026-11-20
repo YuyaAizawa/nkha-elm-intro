@@ -481,7 +481,7 @@ function normalizeLocalLinks() {
 function createProcessor(headings) {
   return unified()
     .use(remarkParse)
-    .use(remarkGfm)
+    .use(remarkGfm, { singlTilde: false })
     .use(remarkDirective)
     .use(remarkSlug)
     .use(rewriteDirective)
