@@ -4141,9 +4141,9 @@ checkPorkerHand hands =
 
 orElse : Maybe a -> Maybe a -> Maybe a
 orElse maybe1 maybe2 =
-    case maybe of
-        Nothing -> maybe2
-        Just _ -> maybe1
+    case maybe2 of
+        Just _ -> maybe2
+        Nothing -> maybe1
 ```
 
 役の判定ができたら，`resultView`の`＜ここに役＞`の部分に文字列を入れます．
@@ -4195,8 +4195,924 @@ porkerHandToString porkerHand =
 rankで[ソート](https://package.elm-lang.org/packages/elm/core/latest/List#sortBy)するとペアは隣り合います．
 :::
 
+
+
 ## フレームワークで乱数を扱う
 
-to be written
+今までは手製の[Xorshift](#XorshiftのElm実装)を使っていましたが，TEAには乱数を扱える機構があります．
+[Model-View-Update](#Model-View-Update)で触れた，[`Browser.element`](https://package.elm-lang.org/packages/elm/browser/latest/Browser#element)以降で扱うことができます．
 
-他やり残したことはあるだろうか
+### Browser.element
+
+`Browser.element`は基本的に`Browser.sandbox`の上位互換なので，まずは動作が変わらないように書き換えてみましょう．主要な関数を互換な形に書き換えながら，追加機能の箇所を解説します．
+
+`Browser.sandbox`と`Browser.element`の型を並べます．
+
+```elm
+sandbox :
+    { init : model
+    , view : model -> Html msg
+    , update : msg -> model -> model
+    }
+    -> Program () model msg
+
+element :
+    { init : flags -> ( model, Cmd msg )
+    , view : model -> Html msg
+    , update : msg -> model -> ( model, Cmd msg )
+    , subscriptions : model -> Sub msg
+    }
+    -> Program flags model msg
+```
+
+`view`は変更なし，`init`と`update`の型が変わり，`subscriptions`という新要素が追加されました．
+
+**init**
+```elm
+init : () -> ( Model, Cmd Msg )
+init _ = ( initialModel, Cmd.none )
+```
+
+今までは`initialModel : Model`という定数を渡していましたが，`element`では引数を1つ取る関数を渡します．この引数（`flags`）はアプリ起動時にJavaScript側から値を与えるためのものです．
+
+今回は特に使わないので`()`型として，引数も`_`で無視します．
+`()`は何にも使えない特殊な型です．副作用のある言語には，返り値が無いときにこの型を指定するものもあります．
+
+`Model`と`Cmd Msg`の組を返すようになっていますが，`Cmd`の役割は`update`で説明します．
+
+
+今までの`update`関数を`updateOld`に改名し，新しい`update`を以下のように定義します．
+
+**update**
+```elm
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model = ( updateOld msg model, Cmd.none )
+```
+
+`Cmd`はcommandの略で，フレームワークに何かをしてもらうための指示を表す型です．例えばHTTPでデータを取得してきてもらうとか，乱数を生成してもらうとかです．
+
+`update`は今までは「このメッセージを受け取ったらModelをこうしてくれ」という動作を指定しましたが，今度は「Modelをこうしてくれ，ついでにこれをやってくれ」と指定します．
+
+`init`も同様に，アプリの起動時にやってほしいことを指定できます．
+
+今回は特に何もしてもらうことがないので，[`Cmd.none : Cmd msg`](https://package.elm-lang.org/packages/elm/core/latest/Platform-Cmd#none)を返しています．
+複数の指示を出したいときには[`Cmd.batch : List (Cmd msg) -> Cmd msg`](https://package.elm-lang.org/packages/elm/core/latest/Platform-Cmd#batch)でまとめて1つのCmdにします．
+
+**subscriptions**
+```elm
+subscriptions : Model -> Sub Msg
+subscriptions model = Sub.none
+```
+
+`Sub`はsubscriptionの略で，外部のイベントの購読を表す型です．
+例えば「1秒ごとに現在時刻を教えてくれ」といったものです．
+
+`Cmd`はあるときにやってほしいことを指定するのに対し，`Sub`は今後受け取りたいイベントを指定します．
+`subscriptions`は`Model`を引数にとるので，画面によって購読するイベントを変えることもできます．
+
+今回は特に購読したいイベントがないので，`Cmd.none`に相当する[`Sub.none`](https://package.elm-lang.org/packages/elm/core/latest/Platform-Sub#none)を返します．
+こちらにも[`Sub.batch`](https://package.elm-lang.org/packages/elm/core/latest/Platform-Sub#batch)があります．
+
+以上の関数を用意したので，`main`を書き換えます．
+
+**main**
+```elm
+main : Program () Model Msg
+main =
+    Browser.element
+        { init = init
+        , view = view
+        , update = update
+        , subscriptions = subscriptions
+        }
+```
+
+COMPILEを押して，今までと同じように遊べることを確認しましょう．（わざわざ書き換えたのに何も変わらなかったら成功です）
+
+### Cmd, SubとMsg
+
+フレームワークに指示を出せるようになりましたが，その結果をどうやって受け取れば良いでしょうか．
+
+`Cmd Msg`，`Sub Msg`と書いたときに，どこかで見たような感じがしませんか？ `Html Msg`です．
+いずれも`Msg`という型引数を伴います．
+
+例えば1秒ごとに時刻を取得するSubを作る関数に，[`Time.every`](https://package.elm-lang.org/packages/elm/time/latest/Time#every)があります．
+
+```elm
+every : Float -> (Posix -> msg) -> Sub msg
+```
+
+第1引数はミリ秒で，例えば1000を指定します．`Posix`は`Time`モジュールの時刻を表す型です．
+
+```elm
+type Msg = Tick Time.Posix
+subscriptions : Model -> Sub Msg
+subscriptions model = Time.every 1000 Tick
+```
+
+第2引数の`Tick : Time.Posix -> Msg`で，得られた時刻をメッセージにする方法を指定しています．
+[チェックボックス](#メッセージの作成)で利用した`onCheck`も，`Bool -> msg`という関数を引数に取っていましたね．
+
+`Cmd`も同じように，結果をメッセージにして`update`に渡してもらうことができます．
+外部から値を得られるようになっても，その値を引数にとる純粋な関数を書く，という我々のやることは変わりません．
+（ちなみに`Time.every`を試したい人は`elm/time`を追加して`import Time`してください．今回は使いません）
+
+### Random.Generator
+
+さて，いよいよ乱数を扱いましょう．
+
+Ellieで左の段ボール箱のアイコンから`elm/random`パッケージをinstallし，
+コードに`import Random`も追加して置いてください．
+
+まずは[Randomモジュール](https://package.elm-lang.org/packages/elm/random/latest/Random)のドキュメントを眺めてみてください．
+
+- `Random.Seed`
+- `Random.Generator a`
+- `Random.constant : a -> Generator a`
+- `Random.andThen : (a -> Generator b) -> Generator a -> Generator b`
+- `Random.map : (a -> b) -> Generator a -> Generator b`
+
+なんと見覚えのある関数でしょう．
+Elmの`Random.Generator a`は今まで我々が使っていた`Rand a`と実質同じものです．
+
+`Random.Generator`の中身は公開されていないので，`Rand`のように直接関数として適用することはできませんが，その代わりの関数があります．
+
+```elm
+Random.step : Random.Generator a -> Random.Seed -> ( a, Random.Seed )
+```
+
+この型の`Random.Generator a`を`Rand a`に置き換えてみると，今までの乱数の利用の仕方と同じなのが分かるでしょう．
+
+`Random`には整数の範囲を指定する[`int : Int -> Int -> Generator Int`](https://package.elm-lang.org/packages/elm/random/latest/Random#int)もあります．こちらは指定した上下限をどちらも含むので，今までの`nextIntWithLimit excl`に相当するのは`Random.int 0 (excl - 1)`です．
+
+というわけで，シャッフルのコードを`Random`モジュールを使ったものに書き換えます．
+
+**Listのシャッフル Random.Generator**
+```elm
+shuffle : List a -> Random.Generator (List a)
+shuffle list =
+    shuffleHelp list []
+
+shuffleHelp : List a -> List a -> Random.Generator (List a)
+shuffleHelp rest result =
+    case rest of
+        [] ->
+            Random.constant result
+        _ ->
+            Random.int 0 (List.length rest - 1)
+                |> Random.andThen (\idx ->
+                    case pick idx rest of
+                        Nothing ->  -- never happen
+                            Random.constant []
+                        Just ( x, xs ) ->
+                            shuffleHelp xs (x :: result)
+                )
+```
+
+型と関数名を取り換えただけで，シャッフルのロジックにはほとんど手を加えていません．
+散々苦労した`andThen`を使ったコードがそのまま使えましたね．
+
+:::note[自分でseedを管理するなら]
+`Random.initialSeed : Int -> Random.Seed`と先ほどの`Random.step`を利用すれば，今まで通り自分でseedを管理することもできます．この場合は`Browser.sandbox`のままで使えます．
+同じseedで同じ乱数列を得たい場合などには便利ですが，今回はseedの管理もフレームワークに任せます．
+:::
+
+### Random.generate
+
+乱数をフレームワークで生成してもらうには，[`Random.generate`](https://package.elm-lang.org/packages/elm/random/latest/Random#generate)を利用します．
+
+```elm
+generate : (a -> msg) -> Random.Generator a -> Cmd msg
+```
+
+`Random.Generator a`と，得られた`a`からメッセージを作る関数を渡すと，`Cmd msg`が得られます．
+
+例えばシャッフル済みの山札を得たいのであれば，`Msg`の選択肢に`GotDeck (List Card)`を追加して，
+
+```elm
+Random.generate GotDeck (shuffle freshDeck)
+```
+
+という`Cmd Msg`を作れば良いわけです．
+この式は山札をシャッフルしているのではなく，「山札をシャッフルして`GotDeck`というメッセージで結果を返してほしい」という指示を作っているだけです．
+
+**乱数をフレームワークに任せるイメージ**
+```
+  Elmのコード             フレームワーク
+
+  update
+    |
+    +-- Cmd Msg --------->  Generatorにseedを渡す
+                                  |
+                            次のseedを保持
+                                  |
+  update <-- Msg ---------- GotDeck shuffled
+```
+
+以前の実装で`update`の中でやっていたseedの受け渡しは，フレームワーク（正確にはRandomのフレームワークとの連携部分）がやってくれます．
+初期seedも用意してくれるので，もうseedを`Model`で保持する必要も，ユーザーに入力してもらう必要もありません．
+
+一つ気を付けるのは，乱数を要求したときの`update`と，結果を受け取るときの`update`は別の呼出しになることです．結果が返ってくるまでの`Model`も考える必要があります．
+
+### ポーカーアプリに組み込む
+
+実際にポーカーアプリを改造していきましょう．先ほどの`GotDeck`は説明用で，実際にはもう少し楽をして，山札でなくシャッフル結果を反映した`Model`を返してもらうことにします．
+
+まず`Model`からseed関連のものを取り除きます．タイトル画面は「はじめる」ボタンだけにするので，`TitleModel`も不要になりました．
+
+```elm
+type alias Model = Scene
+
+type Scene
+    = TitleScene
+    | WaitingScene Scene
+    | CardSelectScene CardSelectModel
+    | ResultScene ResultModel
+
+type alias CardSelectModel =
+    { deck : List Card
+    , hands : List Card
+    , selected : List Bool
+    }
+
+type alias ResultModel =
+    { deck : List Card
+    , hands : List Card
+    }
+
+initialModel : Model
+initialModel = TitleScene
+```
+
+`WaitingScene`はフレームワークから乱数生成の結果が返ってくるのを待つ状態です．待っている間にもう一度ボタンを押して乱数を要求できてしまうとややこしいので，`Scene`を分けました．
+
+待っている間にも今までの画面を表示できるように，引数に現在の`Scene`を持たせています．（わざわざ付けたカードめくりアニメーションのために，カードの要素を一旦消さないようにするのです）
+
+`Msg`もseed関連のものを除き，代わりにゲーム開始の`Start`と，乱数生成の結果を反映する`GotModel`を追加します．
+
+```elm
+type Msg
+    = Start
+    | Select Int Bool
+    | Discard
+    | Continue
+    | GotModel Model
+```
+
+タイトル画面で`Start`を受け取ったときにやりたいことは，山札をシャッフルして，手札を5枚配って，捨て札選択画面に遷移することです．
+まずはシャッフル後の山札から捨て札選択画面の`Model`を作る部分を関数にしましょう．
+
+```elm
+deal : List Card -> Model
+deal deck =
+    CardSelectScene
+        { deck = List.drop 5 deck
+        , hands = List.take 5 deck
+        , selected = List.repeat 5 False
+        }
+```
+
+さて，ここで`Rand`を作ったときに定義した`map`を思い出してください．`Random.map`を利用すれば，ランダムな山札を得る方法から，ランダムな`Model`を得る方法を作れます．
+
+```elm
+shuffle freshDeck |> Random.map deal
+```
+
+これで`Random.Generator Model`が得られました．
+`Random.generate`に渡して，`GotModel`で受け取るようにします．この処理は他の画面でも利用するので関数にしておきます．
+
+```elm
+requestModel : Model -> Random.Generator Model -> ( Model, Cmd Msg )
+requestModel model generator =
+    ( WaitingScene model, Random.generate GotModel generator )
+```
+
+これでタイトル画面の`update`がスッキリ書けます．
+
+```elm
+titleUpdate : Msg -> ( Model, Cmd Msg )
+titleUpdate msg =
+    case msg of
+        Start ->
+            shuffle freshDeck
+                |> Random.map deal
+                |> requestModel TitleScene
+
+        _ ->
+            ( TitleScene, Cmd.none )
+```
+
+`titleUpdate`に渡す`TitleModel`はもう無いので，引数は`Msg`だけです．
+
+### 山札の補充もGeneratorにする
+
+残り2画面も`Cmd`を返すようにするのですが，その前に山札の補充をどうするか考えます．
+
+`refillDeckIfNeed`は，山札の残りが少なくなったときだけ新たなシャッフルを必要とする関数でした．
+今までは`Seed`を受け取って山札と次の`Seed`の組を返していましたが，これも`Random.Generator`で表せます．
+
+```elm
+refillDeckIfNeed : List Card -> Random.Generator (List Card)
+refillDeckIfNeed deck =
+    if List.length deck >= 5 then
+        Random.constant deck
+    else
+        shuffle freshDeck
+            |> Random.map (\shuffled -> deck ++ shuffled)
+```
+
+こうすれば補充が必要かどうかを利用側では気にしなくてよいですね．
+`Random.constant`は乱数を使わないので，山札が十分残っていればseedも進みません．
+
+捨て札選択画面では，補充後の山札からカードを引いて役判定画面に遷移します．タイトル画面と同じように`Random.map`して`requestModel`に渡します．
+
+```elm
+cardSelectUpdate : Msg -> CardSelectModel -> ( Model, Cmd Msg )
+cardSelectUpdate msg model =
+    case msg of
+        Select n value ->
+            let
+                newSelected =
+                    model.selected
+                        |> listUpdateAt n value
+            in
+                ( CardSelectScene { model | selected = newSelected }, Cmd.none )
+
+        Discard ->
+            refillDeckIfNeed model.deck
+                |> Random.map (\deck ->
+                    let
+                        ( newHands, newDeck ) = draw (zip2 model.hands model.selected) deck
+                    in
+                        ResultScene { deck = newDeck, hands = newHands }
+                )
+                |> requestModel (CardSelectScene model)
+
+        _ ->
+            ( CardSelectScene model, Cmd.none )
+```
+
+役判定画面から次のゲームに進む場合には，先ほど作った`deal`も利用できます．
+
+```elm
+resultUpdate : Msg -> ResultModel -> ( Model, Cmd Msg )
+resultUpdate msg model =
+    case msg of
+        Continue ->
+            refillDeckIfNeed model.deck
+                |> Random.map deal
+                |> requestModel (ResultScene model)
+
+        _ ->
+            ( ResultScene model, Cmd.none )
+```
+
+どちらも乱数が不要な場合にも`Cmd`で結果を受け取るようにしました．補充するかどうかで`update`の処理を分けなくて済むのがメリットです．
+
+最後にトップレベルの`update`を書き換えます．先ほど改名した`updateOld`は不要になります．
+
+```elm
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case model of
+        TitleScene -> titleUpdate msg
+        CardSelectScene cardSelectModel -> cardSelectUpdate msg cardSelectModel
+        ResultScene resultModel -> resultUpdate msg resultModel
+        WaitingScene _ ->
+            case msg of
+                GotModel newModel -> ( newModel, Cmd.none )
+                _ -> ( model, Cmd.none )
+```
+
+`WaitingScene`で`GotModel`を受け取ったら，その`Model`に遷移するだけです．タイトル画面からでも役判定画面からでも同じです．待っている間の他のメッセージは無視します．
+
+### viewを直す
+
+`Model`を変更したので，`view`と`titleView`も書き換えます．`WaitingScene`では，待つ前の画面を表示します．
+
+```elm
+view : Model -> Html Msg
+view model =
+    case model of
+        TitleScene ->
+            titleView
+
+        WaitingScene previous ->
+            view previous
+
+        CardSelectScene cardSelectModel ->
+            cardSelectView cardSelectModel
+
+        ResultScene resultModel ->
+            resultView resultModel
+
+titleView : Html Msg
+titleView =
+    div []
+        [ h1 [] [ text "ポーカー" ]
+        , button [ onClick Start ] [ text "はじめる" ]
+        ]
+```
+
+`WaitingScene`では再帰的に`view`を呼び出して，待つ前と同じHtmlを作っています．見た目は同じでも，`update`は`WaitingScene`の分岐を通るので，新たな乱数の要求はしません．
+
+`cardSelectView`と`resultView`はseedに依存していなかったのでそのままで良いです．
+後は自作乱数の`Seed`，`Rand`，`next`，`nextInt`，`nextIntWithLimit`，`constant`，`andThen`（他にも作った人は`map`など）と，`import Bitwise`を取り除きましょう．
+
+COMPILEして，seedを設定せずに遊べること，何度も「続行」して山札が補充されても遊び続けられることを確認したら完成です！
+
+### おわりに
+
+いかがでしたか？純粋関数でアプリをつくるイメージがついたでしょうか？
+
+Html MsgでHTMLを作るときも，Random.Generator aで乱数を作るときも，Cmd Msgでフレームワークに指示するときも，Elmのコード上では何か動作をするわけではなく，動作をすることを表す値を作っているだけでしたね．
+それらの値を利用して実際にアプリを動かすのがフレームワークの役割です．
+
+プログラムを書くとは，コマンド列を並べる事のみを指すのでなく，
+最初にREPLでやったような純粋な関数定義をならべることでも実現できる，と実感できたなら幸いです．
+
+:::details[みんなで書いたやつ.elm]
+
+役の判定は不完全ですが，せっかくなのでみんなで埋めたものを最後に載せておきます．
+
+```elm
+module Main exposing (main)
+
+import Browser
+import Html exposing (..)
+import Html.Attributes as Attr
+import Html.Events exposing (onCheck, onClick)
+import Html.Keyed as Keyed
+import Random
+import Set
+
+
+main : Program () Model Msg
+main =
+    Browser.element
+        { init = init
+        , view = view
+        , update = update
+        , subscriptions = subscriptions
+        }
+
+init : () -> ( Model, Cmd Msg )
+init _ = ( initialModel, Cmd.none )
+
+subscriptions : Model -> Sub Msg
+subscriptions model = Sub.none
+
+
+-----------
+-- MODEL --
+-----------
+
+type alias Model = Scene
+
+type Scene
+    = TitleScene
+    | WaitingScene Scene
+    | CardSelectScene CardSelectModel
+    | ResultScene ResultModel
+
+type alias CardSelectModel =
+    { deck : List Card
+    , hands : List Card
+    , selected : List Bool
+    }
+
+type alias ResultModel =
+    { deck : List Card
+    , hands : List Card
+    }
+
+type Card = Card Suit Rank
+
+type Suit
+    = Spade
+    | Heart
+    | Diamond
+    | Club
+
+suitToString suit =
+    case suit of
+        Spade -> "♠"
+        Heart -> "♥"
+        Diamond -> "♦"
+        Club -> "♣"
+
+type alias Rank = Int
+
+initialModel : Model
+initialModel = TitleScene
+
+freshDeck : List Card
+freshDeck =
+    [ Spade, Heart, Diamond, Club ]
+        |> List.concatMap (\suit ->
+            List.range 1 13
+                |> List.map (\rank -> Card suit rank)
+        )
+
+
+------------
+-- UPDATE --
+------------
+
+type Msg
+    = Start
+    | Select Int Bool
+    | Discard
+    | Continue
+    | GotModel Model
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case model of
+        TitleScene -> titleUpdate msg
+        CardSelectScene cardSelectModel -> cardSelectUpdate msg cardSelectModel
+        ResultScene resultModel -> resultUpdate msg resultModel
+        WaitingScene _ ->
+            case msg of
+                GotModel newModel -> ( newModel, Cmd.none )
+                _ -> ( model, Cmd.none )
+
+titleUpdate : Msg -> ( Model, Cmd Msg )
+titleUpdate msg =
+    case msg of
+        Start ->
+            shuffle freshDeck
+                |> Random.map deal
+                |> requestModel TitleScene
+
+        _ ->
+            ( TitleScene, Cmd.none )
+
+cardSelectUpdate : Msg -> CardSelectModel -> ( Model, Cmd Msg )
+cardSelectUpdate msg model =
+    case msg of
+        Select n value ->
+            let
+                newSelected =
+                    model.selected
+                        |> listUpdateAt n value
+            in
+                ( CardSelectScene { model | selected = newSelected }, Cmd.none )
+
+        Discard ->
+            refillDeckIfNeed model.deck
+                |> Random.map (\deck ->
+                    let
+                        ( newHands, newDeck ) = draw (zip2 model.hands model.selected) deck
+                    in
+                        ResultScene { deck = newDeck, hands = newHands }
+                )
+                |> requestModel (CardSelectScene model)
+
+        _ ->
+            ( CardSelectScene model, Cmd.none )
+
+resultUpdate : Msg -> ResultModel -> ( Model, Cmd Msg )
+resultUpdate msg model =
+    case msg of
+        Continue ->
+            refillDeckIfNeed model.deck
+                |> Random.map deal
+                |> requestModel (ResultScene model)
+
+        _ ->
+            ( ResultScene model, Cmd.none )
+
+deal : List Card -> Model
+deal deck =
+    CardSelectScene
+        { deck = List.drop 5 deck
+        , hands = List.take 5 deck
+        , selected = List.repeat 5 False
+        }
+
+requestModel : Model -> Random.Generator Model -> ( Model, Cmd Msg )
+requestModel model generator =
+    ( WaitingScene model, Random.generate GotModel generator )
+
+refillDeckIfNeed : List Card -> Random.Generator (List Card)
+refillDeckIfNeed deck =
+    if List.length deck >= 5 then
+        Random.constant deck
+    else
+        shuffle freshDeck
+            |> Random.map (\shuffled -> deck ++ shuffled)
+
+draw : List ( Card, Bool ) -> List Card -> ( List Card, List Card )
+draw hands deck =
+    drawHelp hands deck []
+
+drawHelp : List ( Card, Bool ) -> List Card -> List Card -> ( List Card, List Card )
+drawHelp hands deck result =
+    case hands of
+        [] ->  -- 処理すべき残り手札無し
+            ( result |> List.reverse, deck )
+
+        ( card, False ) :: rest ->  -- この手札は選択されていない
+            drawHelp rest deck (card :: result)
+
+        ( _, True ) :: rest ->  -- この手札は選択されている
+            drawHelp rest (List.drop 1 deck) (List.take 1 deck ++ result)
+
+listUpdateAt : Int -> a -> List a -> List a
+listUpdateAt n value list =
+    list
+        |> List.indexedMap (\idx a -> if idx == n then value else a)
+
+
+----------
+-- VIEW --
+----------
+
+view : Model -> Html Msg
+view model =
+    case model of
+        TitleScene ->
+            titleView
+
+        WaitingScene previous ->
+            view previous
+
+        CardSelectScene cardSelectModel ->
+            cardSelectView cardSelectModel
+
+        ResultScene resultModel ->
+            resultView resultModel
+
+titleView : Html Msg
+titleView =
+    div []
+        [ h1 [] [ text "ポーカー" ]
+        , button [ onClick Start ] [ text "はじめる" ]
+        ]
+
+cardSelectView : CardSelectModel -> Html Msg
+cardSelectView { hands, selected } =
+    let
+        cards =
+            zip2 hands selected
+                |> List.indexedMap cardView
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , button [ onClick Discard ] [ text "すてる" ]
+            ]
+
+cardView : Int -> ( Card, Bool ) -> Html Msg
+cardView n ( (Card suit rank), selected ) =
+    let
+        id = suitToClass suit ++ String.fromInt rank
+
+        center =
+            [ span [ Attr.class "suit" ]
+                [ span [ Attr.class <| suitToClass suit ] [ text <| suitToString suit ]
+                ]
+            , span [ Attr.class "rank" ] [ text <| String.fromInt rank ]
+            ]
+
+        card =
+            ( id
+            , label [ Attr.class "card" ]
+                [ input
+                    [ Attr.type_ "checkbox"
+                    , Attr.checked selected
+                    , onCheck <| Select n
+                    ] []
+                , div [ Attr.class "card-center" ] center
+                ]
+            )
+    in
+        Keyed.node "div" [ Attr.class "card-slot" ] [ card ]
+
+suitToClass suit =
+    case suit of
+        Spade -> "spade"
+        Heart -> "heart"
+        Diamond -> "diamond"
+        Club -> "club"
+
+resultView : ResultModel -> Html Msg
+resultView { hands } =
+    let
+        cards =
+            hands
+                |> List.map (\card -> ( card, False ))
+                |> List.indexedMap cardView
+
+        handName =
+            hands
+                |> detectPorkerHand
+                |> Maybe.map porkerHandToString
+                |> Maybe.withDefault "役なし"
+    in
+        div []
+            [ div [ Attr.class "card-list" ] cards
+            , div [] [ text handName ]
+            , button [ onClick Continue ] [ text "続行" ]
+            ]
+
+
+
+-----------------
+-- PORKER HAND --
+-----------------
+
+type PorkerHand
+    = RoyalFlush  -- A,K,Q,J,10でかつ全てのスートが一致
+    | StraightFlush  -- 全てのカードのランクが連続かつスートが一致
+    | FourOfAKind  -- 同じランクのカードが4枚
+    | FullHouse  -- 同じランクがカードが3枚かつ残り2枚のランクが一致
+    | Flush  -- 全てのカードのスートが一致
+    | Straight  -- 全てのカードのランクが連続
+    | ThreeOfAKind  -- 同じランクのカードが3枚
+    | TwoPair  -- 同じランクのカードが2枚ずつ2組
+    | JacksOrBetter  -- 同じランクのカードが2枚 ただしJ,Q,K,A
+
+porkerHandToString : PorkerHand -> String
+porkerHandToString porkerHand =
+    case porkerHand of
+        RoyalFlush -> "👑🌈🎆ロイヤルフラッシュ🎆🌈👑"
+        StraightFlush -> "🌟⚡ストレートフラッシュ⚡🌟"
+        FourOfAKind -> "💥💥フォーカード💥💥"
+        FullHouse -> "🏠🎊フルハウス🎊🏠"
+        Flush -> "✨🌊フラッシュ🌊✨"
+        Straight -> "🎢🔥ストレート🔥🎢"
+        ThreeOfAKind -> "🎯🎯スリーカード🎯🎯"
+        TwoPair -> "✌️ツーペア✌️"
+        JacksOrBetter -> "🅹ワンペア🅹"
+
+detectPorkerHand : List Card -> Maybe PorkerHand
+detectPorkerHand hands =
+    detectRoyalFlush hands
+        |> orElse (detectStraightFlush hands)
+    --    |> orElse (detectFourOfAKind hands)
+        |> orElse (detectFullHouse hands)
+        |> orElse (detectFlush hands)
+        |> orElse (detectStraight hands)
+        |> orElse (detectThreeOfAKind hands)
+        |> orElse (detectTwoPair hands)
+        |> orElse (detectJacksOrBetter hands)
+
+orElse : Maybe a -> Maybe a -> Maybe a
+orElse maybe1 maybe2 =
+    case maybe2 of
+        Just _ -> maybe2
+        Nothing -> maybe1
+
+detectRoyalFlush : List Card -> Maybe PorkerHand
+detectRoyalFlush hands =
+    case List.head hands of
+        Nothing -> Nothing
+        Just (Card topSuit _) ->
+            let
+                (_, isAllSuitsSame) =
+                    List.foldl (\(Card nowSuit _) (prevSuit, accum) -> (nowSuit, accum && prevSuit == nowSuit))
+                        (topSuit, True)
+                        hands
+                sortedRanks =
+                    hands |> List.map (\(Card suit rank) -> rank) |> List.sort
+            in
+                if isAllSuitsSame && sortedRanks == [1, 10, 11, 12, 13] then
+                    Just RoyalFlush
+                else
+                    Nothing
+
+detectStraightFlush hands =
+    if detectFlush hands /= Nothing && detectStraight hands /= Nothing then
+        Just StraightFlush
+    else
+        Nothing
+
+detectFlush hands =
+    case hands of
+        (Card firstSuit _) :: rest ->
+            if List.all (\(Card suit _) -> suit == firstSuit) rest then
+                Just Flush
+            else
+                Nothing
+
+        [] ->
+            Nothing
+
+detectStraight hands =
+    let
+        ranksSorted =
+            hands
+                |> List.map (\(Card _ rank) -> rank)
+                |> List.map (\r -> if r == 1 then 14 else r)
+                |> List.sort
+        
+        ranksDelta =
+            zip2 ranksSorted (ranksSorted |> List.drop 1)
+                |> List.map (\( a, b ) -> b - a)
+    in
+        if ranksDelta == [1, 1, 1, 1] then
+            Just Straight
+        else
+            Nothing
+
+getCardinality hands = 
+  let 
+    rankList = List.map (\(Card suit rank) -> rank) hands
+    uniqRankList=rankList |> Set.fromList |> Set.toList
+  in
+     uniqRankList
+         |> List.map (\x -> List.filter (\y -> x==y) rankList |> List.length )
+         |> List.sort
+
+detectFullHouse hands =
+  if getCardinality hands == [2,3] then
+    Just FullHouse
+  else 
+    Nothing
+
+detectTwoPair  hands =
+  if getCardinality hands == [1,2,2] then
+    Just TwoPair
+  else 
+    Nothing
+
+detectThreeOfAKind hands =
+  if getCardinality hands == [1,1,3] then
+    Just ThreeOfAKind
+  else 
+    Nothing
+
+cardToComparable : Card -> Int
+cardToComparable (Card suit rank) =
+    let
+        suitNum = case suit of
+            Spade -> 100
+            Diamond -> 200
+            Heart -> 300
+            Club -> 400
+    in
+        suitNum + rank
+
+detectJacksOrBetter : List Card -> Maybe PorkerHand
+detectJacksOrBetter hands =
+    let
+        set = hands |> List.map cardToComparable |> Set.fromList
+    in
+        if Set.size set == 4 then
+            Just JacksOrBetter
+        else
+            Nothing
+
+
+
+------------
+-- RANDOM --
+------------
+
+shuffle : List a -> Random.Generator (List a)
+shuffle list =
+    shuffleHelp list []
+
+shuffleHelp : List a -> List a -> Random.Generator (List a)
+shuffleHelp rest result =
+    case rest of
+        [] ->
+            Random.constant result
+        _ ->
+            Random.int 0 (List.length rest - 1)
+                |> Random.andThen (\idx ->
+                    case pick idx rest of
+                        Nothing ->  -- never happen
+                            Random.constant []
+                        Just ( x, xs ) ->
+                            shuffleHelp xs (x :: result)
+                )
+
+
+-------------
+-- UTILITY --
+-------------
+
+pick : Int -> List a -> Maybe ( a, List a )
+pick idx xs =
+    case ( idx, xs ) of
+        ( 0, x :: rest ) ->
+            Just ( x, rest )
+
+        ( _, x :: rest ) ->
+            pick (idx - 1) rest
+                |> Maybe.map (\( y, ys ) -> ( y, x :: ys ))
+
+        _ ->
+            Nothing
+
+zip2 : List a -> List b -> List ( a, b )
+zip2 =
+  List.map2 Tuple.pair
+
+zip3 : List a -> List b -> List c -> List ( a, b, c )
+zip3 listA listB listC =
+    List.map3 (\a b c -> ( a, b, c )) listA listB listC
+```
+:::
